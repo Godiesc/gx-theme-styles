@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "GX Theme Styles",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Personalize your browser with our preset GX themes or choose your favorite colors and give your browser your personal style.",
   "browser_specific_settings": {
     "gecko": {
