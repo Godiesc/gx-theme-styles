@@ -1,10 +1,70 @@
-/* Función para aclarán un color */
+// Check if data fits within storage.sync quota
+async function checkSyncStorageQuota(data) {
+  const serialized = JSON.stringify(data);
+  const dataSize = new Blob([serialized]).size;
+
+  // Firefox storage.sync limits
+  const MAX_ITEM_SIZE = 8192; // 8KB per item
+  const MAX_TOTAL_SIZE = 102400; // 100KB total
+
+  if (dataSize > MAX_ITEM_SIZE) {
+    console.warn(`Data size (${dataSize} bytes) exceeds sync storage item limit (${MAX_ITEM_SIZE} bytes)`);
+    return false;
+  }
+
+  try {
+    const bytesInUse = await browser.storage.sync.getBytesInUse();
+    if (bytesInUse + dataSize > MAX_TOTAL_SIZE) {
+      console.warn(`Total storage would exceed limit. Current: ${bytesInUse}, New data: ${dataSize}, Limit: ${MAX_TOTAL_SIZE}`);
+      return false;
+    }
+  } catch (error) {
+    console.warn('Could not check bytes in use:', error);
+  }
+
+  return true;
+}
+
+// Migrate data from local to sync storage (runs once)
+async function migrateLocalToSync() {
+  try {
+    // Check if we've already migrated
+    const syncData = await browser.storage.sync.get('temaConfiguracion');
+    if (syncData.temaConfiguracion) {
+      console.log('Data already exists in sync storage, skipping migration');
+      return;
+    }
+
+    // Get data from local storage
+    const localData = await browser.storage.local.get('temaConfiguracion');
+    if (localData.temaConfiguracion && Object.keys(localData.temaConfiguracion).length > 0) {
+      console.log('Migrating theme configuration from local to sync storage');
+
+      // Check if it fits in sync storage
+      const canSync = await checkSyncStorageQuota({ temaConfiguracion: localData.temaConfiguracion });
+
+      if (canSync) {
+        await browser.storage.sync.set({ temaConfiguracion: localData.temaConfiguracion });
+        console.log('Migration completed successfully');
+
+        // Optional: remove data from local storage after migrating
+        // await browser.storage.local.remove('temaConfiguracion');
+      } else {
+        console.warn('Theme configuration too large for sync storage, keeping in local storage');
+      }
+    }
+  } catch (error) {
+    console.error('Migration failed:', error);
+  }
+}
+
+/* Function to brighten a color */
 function brightenColor(rgb, percent) {
   percent = Math.min(100, Math.max(0, percent));
 
-  // Asegúrate de que el formato sea "rgb(r, g, b)" o "rgba(r, g, b, a)"
+  // Ensure the format is "rgb(r, g, b)" or "rgba(r, g, b, a)"
   const rgba = rgb.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*(\d?\.?\d+))?\)/);
-  
+
   if (!rgba) {
     throw new Error('Invalid RGB/RGBA format');
   }
@@ -12,28 +72,50 @@ function brightenColor(rgb, percent) {
   const r = parseInt(rgba[1]);
   const g = parseInt(rgba[2]);
   const b = parseInt(rgba[3]);
-  const a = rgba[4] ? parseFloat(rgba[4]) : 1; // Alpha, por defecto 1 si no está
+  const a = rgba[4] ? parseFloat(rgba[4]) : 1; // Alpha, defaults to 1 if not present
 
   const newR = Math.round(r + (255 - r) * (percent / 100));
   const newG = Math.round(g + (255 - g) * (percent / 100));
   const newB = Math.round(b + (255 - b) * (percent / 100));
 
-  // Devuelve el nuevo color en formato RGBA
+  // Return the new color in RGBA format
   return `rgba(${newR}, ${newG}, ${newB}, ${a})`;
 }
 
-// Guardar la configuración del tema
+// Save theme configuration
 async function guardarConfiguracionTema(configuracion) {
-  await browser.storage.local.set({ temaConfiguracion: configuracion });
+  try {
+    // Check if data fits in sync storage
+    const canSync = await checkSyncStorageQuota({ temaConfiguracion: configuracion });
+
+    if (canSync) {
+      await browser.storage.sync.set({ temaConfiguracion: configuracion });
+    } else {
+      // If it exceeds quota, use local storage as fallback
+      console.warn('Theme configuration too large for sync storage, saving to local storage');
+      await browser.storage.local.set({ temaConfiguracion: configuracion });
+    }
+  } catch (error) {
+    // If sync fails (not available), use local storage as fallback
+    console.warn('Failed to save to sync storage, falling back to local:', error);
+    await browser.storage.local.set({ temaConfiguracion: configuracion });
+  }
 }
 
-// Recuperar la configuración del tema
+// Retrieve theme configuration
 async function recuperarConfiguracionTema() {
-  const almacenamiento = await browser.storage.local.get('temaConfiguracion');
-  return almacenamiento.temaConfiguracion || {};
+  try {
+    const almacenamiento = await browser.storage.sync.get('temaConfiguracion');
+    return almacenamiento.temaConfiguracion || {};
+  } catch (error) {
+    // If sync fails, try local storage
+    console.warn('Failed to get from sync storage, falling back to local:', error);
+    const almacenamiento = await browser.storage.local.get('temaConfiguracion');
+    return almacenamiento.temaConfiguracion || {};
+  }
 }
 
-// Aplicar el tema con la configuración guardada
+// Apply theme with saved configuration
 async function aplicarTemaConConfiguracion(configuracion) {
   await browser.theme.update(configuracion);
 }
@@ -133,15 +215,19 @@ async function cambiarColor(action, color) {
   await aplicarTemaConConfiguracion(nuevoTema);
 }
 
-// Manejar el mensaje del popup
+// Handle messages from popup
 browser.runtime.onMessage.addListener(async (message) => {
   if (message.action && message.color) {
     cambiarColor(message.action, message.color);
   }
 });
 
-// Aplicar el tema con la configuración guardada al iniciar la extensión
+// Apply theme with saved configuration when extension starts
 (async function() {
+  // First, try to migrate data from local to sync storage
+  await migrateLocalToSync();
+
+  // Then apply saved configuration
   const configuracionGuardada = await recuperarConfiguracionTema();
   if (Object.keys(configuracionGuardada).length > 0) {
     await aplicarTemaConConfiguracion(configuracionGuardada);
